@@ -1,0 +1,9 @@
+[project]
+name = "atkmedia"
+version = "0.1.0"
+description = "The engine behind ATK's Media workspace (review recorded video by source, activity lanes, timestamped notes)"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[tool.setuptools]
+packages = ["atkmedia", "atkmedia.player", "atkmedia.testing"]
