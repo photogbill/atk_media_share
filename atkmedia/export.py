@@ -143,3 +143,95 @@ def report_md(title, sections, out_path, base_dir=None):
     lines.append("%d note(s)." % total)
     write_atomic(out_path, "\n".join(lines) + "\n")
     return out_path
+
+
+def _concat_list(parts, list_path):
+    """ffmpeg concat-demuxer list: each part with inpoint / outpoint."""
+    lines = ["ffconcat version 1.0"]
+    for path, a, b in parts:
+        p = str(Path(path).resolve()).replace("\\", "/").replace("'", "'\\''")
+        lines.append("file '%s'" % p)
+        lines.append("inpoint %.3f" % max(0.0, a))
+        lines.append("outpoint %.3f" % b)
+    Path(list_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_range(parts, out_dir, *, exact=False, gaps=(), label="reel",
+                 custody_file=None, actor="", stop=None, timeout=3600,
+                 shas=None):
+    """A clip that crosses files (a reel's chunks): parts = [(path, a, b)]
+    in play order. Quick = concat with stream copy (each part starts on the
+    keyframe before its in-point); exact = re-encoded. Gaps between chunks
+    are NOT filled -- the clip jumps across them, and the custody record
+    lists every gap. Worker thread. -> (out path, record)."""
+    if not parts:
+        raise RuntimeError("nothing to export")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    first = Path(parts[0][0])
+    out = out_dir / ("%s__%s__%d_files__%s%s" % (
+        stamp, label, len(parts), "exact" if exact else "copy",
+        ".mp4" if exact else first.suffix))
+    lst = out_dir / (".%s_parts.txt" % stamp)
+    _concat_list(parts, lst)
+    ff = ffbin.ffmpeg_path()
+    argv = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", str(lst)]
+    if exact:
+        argv += ["-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
+                 "-preset", "veryfast", "-crf", "18", "-c:a", "aac",
+                 "-b:a", "128k", str(out)]
+    else:
+        argv += ["-map", "0", "-c", "copy", "-avoid_negative_ts",
+                 "make_zero", str(out)]
+    c = ffbin.Child(argv, name="export")
+    t0 = time.monotonic()
+    try:
+        while c.alive():
+            if stop is not None and stop():
+                c.kill()
+                raise RuntimeError("export stopped")
+            if time.monotonic() - t0 > timeout:
+                c.kill()
+                raise RuntimeError("export took too long")
+            time.sleep(0.1)
+        rc = c.wait(5)
+        tail = c.tail()
+    finally:
+        c.kill()
+        try:
+            lst.unlink()
+        except OSError:
+            pass
+    if rc != 0 or not out.is_file():
+        raise RuntimeError("ffmpeg could not join the clip: %s" % tail)
+    shas = shas or {}
+    rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "actor": actor,
+           "action": "export_range",
+           "sources": [{"source": str(p), "range_s": [round(a, 3),
+                                                       round(b, 3)],
+                        "source_sha256": shas.get(str(p)) or sha256_of(p)}
+                       for p, a, b in parts],
+           "gaps_not_in_the_clip": [{"from": timefmt.wall(g[0]) or g[0],
+                                     "to": timefmt.wall(g[1]) or g[1]}
+                                    for g in gaps],
+           "method": "exact re-encode" if exact else
+           "stream copy (each part starts on the keyframe before its mark)",
+           "output": str(out), "output_sha256": sha256_of(out),
+           "output_bytes": out.stat().st_size}
+    if custody_file:
+        prev = ""
+        try:
+            with open(custody_file, "rb") as fh:
+                lines = fh.read().splitlines()
+                if lines:
+                    prev = hashlib.sha256(lines[-1]).hexdigest()
+        except FileNotFoundError:
+            pass
+        rec["prev_line_sha256"] = prev
+        with open(custody_file, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+    log.info("exported %s from %d file(s) (%s)", out, len(parts),
+             rec["method"])
+    return out, rec

@@ -100,7 +100,7 @@ class SourceBook:
 
     # -- discovery from the host ---------------------------------------------
     def set_discovered(self, cameras_root=None, storage_root=None,
-                       library_dir=None):
+                       library_dir=None, exports_dir=None):
         """The host passes whatever roots exist; a missing module is just a
         missing source."""
         auto = []
@@ -117,6 +117,11 @@ class SourceBook:
                        "Downloader library", str(library_dir), auto=True,
                        extra={"library": True})
             auto.append(s)
+        if exports_dir:
+            auto.append(Source("folder", source_id("folder", exports_dir),
+                               "Media exports (clips, enhanced copies)",
+                               str(exports_dir), auto=True,
+                               extra={"exports": True}))
         with self._lock:
             for s in auto:
                 s.analyse_new = bool(self._flags.get(s.id, {})

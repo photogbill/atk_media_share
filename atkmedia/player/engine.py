@@ -117,7 +117,7 @@ class PlayerEngine:
     them to the GUI (queued signals)."""
 
     def __init__(self, path, info, box=(960, 540), hw="auto",
-                 ffmpeg=None, on_event=None, rotate_filter=""):
+                 ffmpeg=None, on_event=None, rotate_filter="", transform=None):
         self.path = str(path)
         self.info = info
         self.size = fit_box(info.width, info.height, box)
@@ -127,6 +127,9 @@ class PlayerEngine:
         self.hw_refused = set()
         self.on_event = on_event or (lambda kind, **kw: None)
         self.rotate_filter = rotate_filter
+        #: view-only picture transform run in the READER thread, never the
+        #: GUI's: fn(bgr ndarray) -> bgr ndarray (the fisheye dewarp)
+        self.transform = transform
         self._v = None
         self._a = None
         self._gen = 0
@@ -270,6 +273,15 @@ class PlayerEngine:
                         1.0 / (self.info.fps or 25.0))
                     log.debug("no showinfo pts for picture %d; estimated", idx)
                 fr = Frame(pts, idx, w, h, data)
+                tf = self.transform
+                if tf is not None:
+                    try:
+                        import numpy as np
+                        out = np.ascontiguousarray(tf(fr.array()))
+                        fr = Frame(pts, idx, int(out.shape[1]),
+                                   int(out.shape[0]), out.tobytes())
+                    except Exception:                    # noqa: BLE001
+                        log.debug("picture transform failed", exc_info=True)
                 idx += 1
                 if self.first_frame_s is None:
                     self.first_frame_s = time.monotonic() - self.opened_at

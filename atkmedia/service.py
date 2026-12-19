@@ -67,6 +67,7 @@ class Opened:
         self.warning = ""
         self.activity = None
         self.sound = None
+        self.suggestions = []
         self._lock = threading.Lock()
 
     # caches -------------------------------------------------------------
@@ -74,8 +75,14 @@ class Opened:
         sc = self.sidecar
         self.activity = None
         self.sound = None
+        self.suggestions = []
         if sc is None:
             return
+        try:
+            from .vision import SuggestionBook
+            self.suggestions = SuggestionBook(sc).all()
+        except Exception:                                # noqa: BLE001
+            log.debug("suggestions unreadable", exc_info=True)
         for attr, p, loader in (("activity", sc.activity, activity.load),
                                 ("sound", sc.sound, sound.load)):
             for cand in (p, Path(str(p) + ".part")):
@@ -94,7 +101,8 @@ class Opened:
     def wall(self, pos):
         return None if self.start_epoch is None else self.start_epoch + pos
 
-    def events(self, params, kinds=("motion", "light", "sound", "brief")):
+    def events(self, params, kinds=("motion", "light", "sound", "brief",
+                                    "person", "vehicle", "animal")):
         evs = []
         if self.activity is not None and len(self.activity.t):
             evs += events.find(self.activity, params,
@@ -104,6 +112,10 @@ class Opened:
         if "sound" in kinds and self.sound is not None:
             evs += sound.find_events(self.sound,
                                      over_db=self.svc.sound_over_db)
+        if self.suggestions and any(k in kinds for k in
+                                    ("person", "vehicle", "animal")):
+            from .vision import who_events
+            evs += [e for e in who_events(self.suggestions) if e.kind in kinds]
         for e in evs:
             e.source = str(self.path)
         evs.sort(key=lambda e: e.start)
@@ -129,7 +141,65 @@ class MediaService:
         self._state = read_json(self.paths.state_file(), {}) or {}
         self._slock = threading.Lock()
         self.log_reader = None        # host: camera folder -> log records
+        self.watch_reader = None      # host: () -> Watchstander entries
+        self._ilock = threading.Lock()
         log.info("media service up; data root=%s", self.paths.root)
+
+    # -- the notes index (Notes tab search without walking every folder) --
+    def _index_file(self):
+        return self.paths.root / "notes_index.json"
+
+    def _index(self):
+        return read_json(self._index_file(), {}) or {}
+
+    def register_notes(self, sidecar, source_id=""):
+        """Record where a video's notes journal is. Called whenever notes
+        are written; the Notes tab reads only these journals."""
+        key = str(sidecar.journal)
+        with self._ilock:
+            idx = self._index()
+            cur = idx.get(key) or {}
+            want = {"video": str(sidecar.video), "source_id": source_id or
+                    cur.get("source_id", "")}
+            if cur == want:
+                return
+            idx[key] = want
+            write_atomic(self._index_file(), json.dumps(idx, indent=0))
+
+    def rebuild_notes_index(self, sources=None, stop=None):
+        """Walk every source for .atkmedia journals (and the data-root
+        sidecars) and rewrite the index. Worker thread. -> count."""
+        idx = {}
+        for s in (sources if sources is not None else self.sources.all()):
+            stack = [Path(s.root)]
+            while stack:
+                if stop is not None and stop():
+                    return len(idx)
+                d = stack.pop()
+                hid = d / ".atkmedia"
+                if hid.is_dir():
+                    for j in hid.glob("*.notes.jsonl"):
+                        idx[str(j)] = {"video": str(d / j.name[
+                            : -len(".notes.jsonl")]), "source_id": s.id}
+                try:
+                    for c in d.iterdir():
+                        if c.is_dir() and not c.is_symlink() and \
+                                c.name.lower() not in library.SKIP_DIRS \
+                                and not c.name.startswith("."):
+                            stack.append(c)
+                except OSError:
+                    continue
+        side = self.paths.sidecars(create=False)
+        if side.is_dir():
+            for j in side.glob("*/*/*.notes.jsonl"):
+                meta = read_json(Path(str(j)[: -len(".notes.jsonl")] +
+                                      ".json"), {}) or {}
+                idx[str(j)] = {"video": meta.get("path") or j.name[
+                    : -len(".notes.jsonl")], "source_id": ""}
+        with self._ilock:
+            write_atomic(self._index_file(), json.dumps(idx, indent=0))
+        log.info("notes index rebuilt: %d journal(s)", len(idx))
+        return len(idx)
 
     # -- small persistent state (zones, presets, params) --------------------
     def state(self, key, default=None):
@@ -349,16 +419,31 @@ class MediaService:
                 start_epoch=o.start_epoch,
                 source_label=(source.label if source else ""),
                 cue_s=self.cue_s)
+            sid = source.id if source is not None else ""
+            o.book.on_change = lambda sc_, sid=sid: self.register_notes(
+                sc_, sid)
             try:
                 o.book.recover()
             except OSError:
                 log.warning("notes recovery failed", exc_info=True)
+            if sc.journal.exists():
+                try:
+                    self.register_notes(sc, sid)
+                except OSError:
+                    log.debug("notes index not updated", exc_info=True)
             if source is not None and source.kind == "cameras":
                 try:
                     notes.import_markers(o.book, self._log_records(p.parent),
                                          p.name, o.start_epoch)
                 except OSError:
                     log.warning("marker import failed", exc_info=True)
+                try:
+                    ents = self.watch_entries(p.parent.name)
+                    if ents:
+                        notes.import_watch(o.book, ents, o.start_epoch,
+                                           o.duration)
+                except OSError:
+                    log.warning("Watchstander import failed", exc_info=True)
         o.reload_caches()
         log.info("opened %s (%s, %s)", p, sc.where_words if sc else "?",
                  "analysed" if o.analysed() else "not analysed")
@@ -441,15 +526,29 @@ class MediaService:
         sc = self.store.locate(p)
         return sc is not None and sc.activity.is_file()
 
+    def watch_entries(self, camera_folder_name):
+        """Watchstander entries for one camera (matched on its recordings
+        folder name, which atkwatch makes from the camera id)."""
+        if self.watch_reader is None:
+            return []
+        try:
+            ents = self.watch_reader() or []
+        except Exception:                                # noqa: BLE001
+            log.debug("watch reader failed", exc_info=True)
+            return []
+        want = _norm_cam(camera_folder_name)
+        return [e for e in ents if _norm_cam(e.get("camera_id")) == want]
+
     def all_notes(self, sources=None, query="", tags=None, limit=5000,
-                  stop=None):
-        """Every note in every source (Notes tab). Worker thread: walks each
-        source's folders for .atkmedia journals and the data-root sidecars.
-        -> [(source, video path, Note)]."""
+                  stop=None, rescan=False):
+        """Every note in every source (Notes tab). Reads only the journals
+        the index knows (written as notes are made); rescan=True walks the
+        sources first. -> [(source or None, video path, Note)]."""
+        if rescan or not self._index_file().exists():
+            self.rebuild_notes_index(sources, stop)
         q = (query or "").lower().strip()
+        idx = self._index()
         out = []
-        srcs = sources if sources is not None else self.sources.all()
-        seen = set()
 
         def match(n):
             if tags and not (set(tags) & set(n.tags or [])):
@@ -459,43 +558,65 @@ class MediaService:
             blob = " ".join([n.text or ""] + list(n.tags or []) +
                             [n.author or ""]).lower()
             return all(w in blob for w in q.split())
-        for s in srcs:
-            stack = [Path(s.root)]
-            while stack and len(out) < limit:
-                if stop is not None and stop():
-                    return out
-                d = stack.pop()
-                hid = d / ".atkmedia"
-                if hid.is_dir():
-                    for j in hid.glob("*.notes.jsonl"):
-                        video = d / j.name[: -len(".notes.jsonl")]
-                        if str(video) in seen:
-                            continue
-                        seen.add(str(video))
-                        for n in notes.Journal(j).notes():
-                            if match(n):
-                                out.append((s, str(video), n))
-                try:
-                    for c in d.iterdir():
-                        if c.is_dir() and not c.is_symlink() and \
-                                c.name.lower() not in library.SKIP_DIRS \
-                                and not c.name.startswith("."):
-                            stack.append(c)
-                except OSError:
-                    continue
-        # notes kept in the data root (read-only folders)
-        side = self.paths.sidecars(create=False)
-        if side.is_dir():
-            for j in side.glob("*/*/*.notes.jsonl"):
-                meta = read_json(Path(str(j)[: -len(".notes.jsonl")] +
-                                      ".json"), {}) or {}
-                vname = j.name[: -len(".notes.jsonl")]
-                vpath = meta.get("path") or vname
-                for n in notes.Journal(j).notes():
-                    if match(n):
-                        out.append((None, vpath, n))
+        gone = []
+        for jpath, rec in idx.items():
+            if stop is not None and stop():
+                break
+            if not Path(jpath).is_file():
+                gone.append(jpath)
+                continue
+            src = self.sources.get(rec.get("source_id") or "")
+            for n in notes.Journal(jpath).notes():
+                if match(n):
+                    out.append((src, rec.get("video") or jpath, n))
+                    if len(out) >= limit:
+                        break
+        if gone:
+            with self._ilock:
+                idx2 = self._index()
+                for g in gone:
+                    idx2.pop(g, None)
+                write_atomic(self._index_file(), json.dumps(idx2, indent=0))
         out.sort(key=lambda r: (str(r[1]), r[2].t))
         return out
+
+    def update_reel_carry(self, track):
+        """Range notes that run on past the end of a chunk: each later chunk
+        gets the carried part as a '(continued)' cue in its own .notes.srt
+        (kept in its .json, so a rewrite keeps it). Worker thread."""
+        if track.kind != "reel":
+            return 0
+        rows = track.notes()
+        changed = 0
+        for i, seg in enumerate(track.segments):
+            carry = []
+            for T, n, j in rows:
+                if j >= i or n.t_end is None:
+                    continue
+                endT = track.segments[j].offset + float(n.t_end)
+                if endT <= seg.offset + 0.05:
+                    continue
+                a = max(0.0, T - seg.offset)
+                b = min(seg.length, endT - seg.offset)
+                if b > a:
+                    text = ((" ".join("[%s]" % t for t in n.tags) + " ")
+                            if n.tags else "") + " ".join(
+                                (n.text or "").split())
+                    carry.append([round(a, 3), round(b, 3), text.strip()])
+            o = seg.opened
+            if o.sidecar is None or o.book is None:
+                continue
+            meta = o.sidecar.load_meta()
+            if (meta.get("carry_cues") or []) != carry:
+                meta["carry_cues"] = carry
+                o.sidecar.save_meta(meta)
+                o.book.regenerate()
+                changed += 1
+        return changed
+
+def _norm_cam(name):
+    import re
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").lower()).strip("_")
 
 
 __all__ = ["MediaService", "Opened", "Item", "Node", "FAMILY_LABEL",

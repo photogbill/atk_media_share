@@ -32,7 +32,10 @@ log = get_logger("notes")
 STARTER_TAGS = {"Person": "#e74c3c", "Vehicle": "#e67e22",
                 "Sound": "#3498db", "Door": "#9b59b6", "Animal": "#27ae60",
                 "Nothing": "#7f8c8d", "Follow up": "#f1c40f",
-                "Wall marker": "#1abc9c"}
+                "Wall marker": "#1abc9c", "Watchstander": "#16a085",
+                "Watch hit": "#c0392b", "Watch motion": "#d35400",
+                "Watch audio": "#2980b9", "Watch sweep": "#7f8c8d",
+                "Watch fault": "#8e44ad", "Watch": "#16a085"}
 DEFAULT_CUE_S = 5.0
 MD_MARK = "<!-- atkmedia journal %s -->"
 
@@ -185,7 +188,7 @@ def _wall_of(note, start_epoch):
 
 
 def render_md(notes, *, video_name, sha="", duration=0.0, start_epoch=None,
-              source_label="", digest="", md_dir=None):
+              source_label="", digest="", md_dir=None, carried=()):
     authors = sorted({a for n in notes for a in (n.author or "").split("/")
                       if a})
     out = ["# Notes - %s" % video_name, "",
@@ -209,6 +212,8 @@ def render_md(notes, *, video_name, sha="", duration=0.0, start_epoch=None,
         if n.t_end is not None and n.t_end > n.t:
             pos += " - " + timefmt.hms2(n.t_end)
         line = "- **%s**" % pos
+        if duration and n.t_end is not None and n.t_end > duration + 0.5:
+            line += " (runs on into the next file)"
         w = _wall_of(n, start_epoch)
         if w is not None:
             line += " · %s" % timefmt.wall(w)
@@ -222,20 +227,32 @@ def render_md(notes, *, video_name, sha="", duration=0.0, start_epoch=None,
         if n.snapshot:
             out.append("  ![snapshot %s](%s)" % (pos, n.snapshot.replace(
                 "\\", "/")))
+    if carried:
+        out += ["", "Carried in from the file before:"]
+        for a, b, text in carried:
+            out.append("- **%s - %s** %s" % (timefmt.hms2(a),
+                                              timefmt.hms2(b), text))
     return "\n".join(out) + "\n"
 
 
-def cues(notes, default_s=DEFAULT_CUE_S):
+def cues(notes, default_s=DEFAULT_CUE_S, duration=0.0, carried=()):
     """[(start, end, text)] -- non-overlapping, time-ordered. Where two
     notes collide the EARLIER cue is cut where the later begins; none is
     ever dropped (identical times get the later one 1 ms on)."""
-    items = []
+    items = [[float(a), float(b), "(continued) " + text]
+             for a, b, text in carried]
     for n in notes:
         end = n.t_end if (n.t_end is not None and n.t_end > n.t) \
             else n.t + default_s
         text = ((" ".join("[%s]" % t for t in n.tags) + " ")
                 if n.tags else "") + " ".join((n.text or "").split())
-        items.append([float(n.t), float(end), text.strip() or "(note)"])
+        text = text.strip() or "(note)"
+        if duration and end > duration:
+            # a range note that runs on into the next chunk: the cue stops
+            # where this file stops, and says so
+            end = max(float(n.t) + 0.1, float(duration))
+            text += " (continues)"
+        items.append([float(n.t), float(end), text])
     items.sort(key=lambda c: c[0])
     for i in range(1, len(items)):
         if items[i][0] <= items[i - 1][0]:
@@ -247,9 +264,10 @@ def cues(notes, default_s=DEFAULT_CUE_S):
     return [tuple(c) for c in items]
 
 
-def render_srt(notes, default_s=DEFAULT_CUE_S):
+def render_srt(notes, default_s=DEFAULT_CUE_S, duration=0.0, carried=()):
     out = []
-    for i, (a, b, text) in enumerate(cues(notes, default_s), 1):
+    for i, (a, b, text) in enumerate(cues(notes, default_s, duration,
+                                          carried), 1):
         out += [str(i), "%s --> %s" % (timefmt.srt_time(a),
                                        timefmt.srt_time(b)), text, ""]
     return "\n".join(out)
@@ -320,20 +338,38 @@ class NoteBook:
         self.start_epoch = start_epoch
         self.source_label = source_label
         self.cue_s = cue_s
+        self.on_change = None        # fn(sidecar) -- the notes index
+
+    def carried(self):
+        """Cues carried in from the previous file of a reel (range notes
+        that run on into this one), kept in this file's .json sidecar."""
+        try:
+            return [tuple(c) for c in (self.sc.load_meta().get(
+                "carry_cues") or [])]
+        except Exception:                                # noqa: BLE001
+            return []
 
     def notes(self):
         return self.journal.notes()
 
     def regenerate(self):
         notes = self.journal.notes()
-        if not notes and not self.sc.md.exists() and not self.sc.srt.exists():
+        carried = self.carried()
+        if not notes and not carried and not self.sc.md.exists() and \
+                not self.sc.srt.exists():
             return False                 # nothing to write, nothing to clear
         md = render_md(notes, video_name=self.video_name, sha=self.sha_fn(),
                        duration=self.duration, start_epoch=self.start_epoch,
                        source_label=self.source_label,
-                       digest=self.journal.digest())
+                       digest=self.journal.digest(), carried=carried)
         write_atomic(self.sc.md, md)
-        write_atomic(self.sc.srt, render_srt(notes, self.cue_s))
+        write_atomic(self.sc.srt, render_srt(notes, self.cue_s,
+                                             self.duration, carried))
+        if self.on_change is not None:
+            try:
+                self.on_change(self.sc)
+            except Exception:                            # noqa: BLE001
+                log.debug("notes on_change failed", exc_info=True)
         log.debug("notes rewritten: %s (%d notes)", self.sc.md, len(notes))
         return True
 
@@ -401,4 +437,43 @@ def import_markers(book, log_records, video_name, chunk_start=None,
     if added:
         book.regenerate()
         log.info("imported %d Wall marker(s) into %s", added, video_name)
+    return added
+
+
+WATCH_KIND_WORDS = {"hit": "Watch hit", "motion": "Watch motion",
+                    "audio": "Watch audio", "sweep": "Watch sweep",
+                    "fault": "Watch fault", "house": "Watch"}
+
+
+def import_watch(book, entries, chunk_start, duration, author="Watchstander"):
+    """atkwatch Watchstander log entries for THIS camera whose wall-clock
+    time falls inside this file -> notes tagged 'Watchstander' + the kind.
+    Idempotent (keyed on the entry id); a deleted one stays deleted.
+    -> number added."""
+    if chunk_start is None:
+        return 0
+    have = book.journal.sources()
+    added = 0
+    for e in entries or []:
+        try:
+            ts = float(e.get("ts"))
+        except (TypeError, ValueError):
+            continue
+        off = ts - float(chunk_start)
+        if not (0.0 <= off <= float(duration or 0) + 0.5):
+            continue
+        key = "watch:%s" % (e.get("entry_id") or marker_key(e)[7:])
+        if key in have:
+            continue
+        kind = str(e.get("kind") or "")
+        text = " ".join(str(e.get("text") or "").split()) or "Watch entry"
+        book.journal.add(off, text, tags=["Watchstander",
+                                          WATCH_KIND_WORDS.get(kind, "Watch")],
+                         author=author, wall=ts, source=key)
+        have.add(key)
+        added += 1
+    if added:
+        book.regenerate()
+        log.info("imported %d Watchstander entr%s into %s", added,
+                 "y" if added == 1 else "ies", book.video_name)
     return added

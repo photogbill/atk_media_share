@@ -32,7 +32,9 @@ Build plan: `ATK\docs\build_plans\atk_media_player.md`. M0 measurements:
 | `notes.py` | the notes journal (truth) and its `.notes.md` / `.notes.srt` |
 | `reels.py`, `track.py` | one camera, one night, one timeline; gaps |
 | `jobs.py`, `jobrun.py` | the analysis queue — each job its own low-priority process |
-| `thumbs.py`, `export.py`, `review.py` | thumbnails + snapshots, clip export with custody, reports, reviewed state |
+| `thumbs.py`, `export.py`, `review.py` | thumbnails + snapshots, clip export (one file, or joined across a reel's chunks) with custody, reports, reviewed state |
+| `vision.py` | M9: a vision model looks at each event peak → suggested notes kept or dropped; the WHO lanes (people / vehicles / animals) |
+| `player/dewarp.py` | fisheye dewarp, view only, run in the player's reader thread (copied from atkwatch) |
 | `service.py` | everything behind one Qt-free object for the host |
 | `testing/make_clips.py`, `testing/bench.py` | synthetic known-answer clips; the M0 bench |
 

@@ -57,12 +57,21 @@ class JobQueue:
     the sidecar paths); `transcriber(job, progress, stop)` runs a transcribe
     job in-thread (it talks to ATK's audio service, itself a process)."""
 
+    #: in-thread job kinds and the lane each runs in (one job per lane at a
+    #: time): Whisper and the vision model share the "model" lane so two
+    #: models are never loaded on the card at once
+    LANES = {"transcribe": "model", "vision": "model", "cleanup": "cleanup",
+             "export": "export"}
+
     def __init__(self, data_paths, prepare, *, concurrency=2,
                  transcriber=None, on_change=None, python=None,
-                 engine_dir=None, finished=None):
+                 engine_dir=None, finished=None, runners=None):
         self.paths = data_paths
         self.prepare = prepare
         self.transcriber = transcriber
+        self.runners = dict(runners or {})
+        if transcriber is not None:
+            self.runners.setdefault("transcribe", transcriber)
         self.on_change = on_change or (lambda job: None)
         self.finished = finished or (lambda job: None)
         self.concurrency = max(1, int(concurrency))
@@ -240,24 +249,27 @@ class JobQueue:
             with self._lock:
                 running = [j for j in self.jobs if j.status == "running"]
                 n_an = sum(1 for j in running if j.kind == "analyse")
-                n_tr = sum(1 for j in running if j.kind == "transcribe")
+                busy = {self.LANES.get(j.kind) for j in running
+                        if j.kind != "analyse"}
                 todo = []
                 for j in self.jobs:
                     if j.status != "waiting":
                         continue
-                    if j.kind == "transcribe" and n_tr == 0:
+                    lane = self.LANES.get(j.kind)
+                    if j.kind == "analyse":
+                        if n_an < self.concurrency:
+                            todo.append(j)
+                            n_an += 1
+                    elif lane is not None and lane not in busy:
                         todo.append(j)
-                        n_tr += 1
-                    elif j.kind == "analyse" and n_an < self.concurrency:
-                        todo.append(j)
-                        n_an += 1
+                        busy.add(lane)
                 for j in todo:
                     j.status, j.started, j.stage = "running", time.time(), \
                         "starting"
             for j in todo:
                 self._changed(j)
-                target = (self._run_transcribe if j.kind == "transcribe"
-                          else self._run_analyse)
+                target = (self._run_analyse if j.kind == "analyse"
+                          else self._run_in_thread)
                 threading.Thread(target=target, args=(j,), daemon=True,
                                  name="atkmedia-job-%s" % j.id).start()
 
@@ -367,9 +379,10 @@ class JobQueue:
     def _stopped(self, j):
         return j.id in self._killed
 
-    def _run_transcribe(self, j):
-        if self.transcriber is None:
-            self._done(j, "failed", "", "transcription is not available here")
+    def _run_in_thread(self, j):
+        fn = self.runners.get(j.kind)
+        if fn is None:
+            self._done(j, "failed", "", "%s is not available here" % j.kind)
             return
         ev = threading.Event()
         with self._lock:
@@ -381,13 +394,13 @@ class JobQueue:
                 j.progress = float(frac)
             self._changed(j)
         try:
-            self.transcriber(j, progress, ev.is_set)
+            fn(j, progress, ev.is_set)
             if ev.is_set():
                 self._done(j, "stopped", "stopped")
             else:
                 self._done(j, "done", "done")
         except Exception as e:                           # noqa: BLE001
-            log.exception("transcribe job %s failed", j.id)
+            log.exception("%s job %s failed", j.kind, j.id)
             self._done(j, "stopped" if ev.is_set() else "failed",
                        "failed", str(e))
 
