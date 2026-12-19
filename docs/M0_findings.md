@@ -19,7 +19,7 @@ i7-12800H, 4 cores given to the VM, **no GPU**, ffmpeg 4.4). So:
 * the sound card clock (QAudioSink) cannot be measured here (no audio
   device). The paced run below uses a wall-clock "sound card" instead.
 
-`ATK_Testing_Battery\atkmedia_quick_tests.bat` runs the same bench on
+`ATK_Testing_Battery\4_benchmarks\atkmedia_m0_bench.bat` runs the same bench on
 Windows with ATK's own `bin\ffmpeg\ffmpeg.exe`, both GPU APIs, and a
 10-minute paced run, and writes `m0_bench.json` into its run folder.
 

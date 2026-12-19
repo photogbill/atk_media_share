@@ -41,5 +41,5 @@ Build plan: `ATK\docs\build_plans\atk_media_player.md`. M0 measurements:
     python -m unittest discover -s tests -t .
 
 Quick tests only, against synthetic clips with known answers
-(`ATK_Testing_Battery\atkmedia_quick_tests.bat` runs them on Windows and
+(`ATK_Testing_Battery\1_suites\atk_media_player.bat` runs them on Windows and
 writes a timestamped run folder).
