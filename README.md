@@ -35,6 +35,8 @@ Build plan: `ATK\docs\build_plans\atk_media_player.md`. M0 measurements:
 | `thumbs.py`, `export.py`, `review.py` | thumbnails + snapshots, clip export (one file, or joined across a reel's chunks) with custody, reports, reviewed state |
 | `vision.py` | M9: a vision model looks at each event peak → suggested notes kept or dropped; the WHO lanes (people / vehicles / animals) |
 | `player/dewarp.py` | fisheye dewarp, view only, run in the player's reader thread (copied from atkwatch) |
+| `facelane.py` | the Lab: faces at event peaks (detector injected by the host), sightings beside each video, grouping over a scope (clustering injected by the host) — **grouping only, never names** |
+| `audiolab.py` | the Lab: what Media keeps of the Forensics audio runs per video (faint sounds, HARK voices, Voice Print **leads**) and the audio stream-copy command line |
 | `service.py` | everything behind one Qt-free object for the host |
 | `testing/make_clips.py`, `testing/bench.py` | synthetic known-answer clips; the M0 bench |
 

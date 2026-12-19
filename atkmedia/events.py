@@ -65,6 +65,7 @@ class Event:
     peak_t: float
     where: tuple = (0.5, 0.5)    # (x, y) 0..1 in the frame, at the peak
     source: str = ""             # file the event is in (reels)
+    label: str = ""              # face group / voice status / profile
 
     def to_json(self):
         return asdict(self)

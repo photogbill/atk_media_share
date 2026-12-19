@@ -34,7 +34,7 @@ log = get_logger("sidecar")
 HIDDEN = ".atkmedia"
 #: suffixes of files WE write; the library never lists them as videos
 OUR_SUFFIXES = (".notes.md", ".notes.srt", ".notes.jsonl", ".activity",
-                ".sound", ".atkmedia.json")
+                ".sound", ".atkmedia.json", ".faces.jsonl")
 
 
 def write_atomic(path, data, encoding="utf-8"):
@@ -126,6 +126,11 @@ class Sidecar:
         self.activity = self.base / (n + ".activity")
         self.sound = self.base / (n + ".sound")
         self.thumbs = self.base / (n + ".thumbs")
+        # faces (grouping only), and the audio lab's summary of the
+        # Forensics runs (restore / faint sounds / HARK / Voice Print)
+        self.faces = self.base / (n + ".faces.jsonl")
+        self.facegroups = self.base / (n + ".facegroups.json")
+        self.audio = self.base / (n + ".audio.json")
         stem = self.video.stem
         self.md = self.visible / (stem + ".notes.md")
         self.srt = self.visible / (stem + ".notes.srt")
@@ -157,7 +162,8 @@ class Sidecar:
         """Every sidecar file that exists (for the Open folder button and
         the disk report)."""
         out = [p for p in (self.md, self.srt, self.meta, self.journal,
-                           self.activity, self.sound) if p.exists()]
+                           self.activity, self.sound, self.faces,
+                           self.facegroups, self.audio) if p.exists()]
         if self.thumbs.is_dir():
             out += [p for p in self.thumbs.iterdir() if p.is_file()]
         return out

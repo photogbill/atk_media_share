@@ -143,6 +143,10 @@ class PlayerEngine:
         self.ended = False
         self.end_reason = ""
         self.has_audio = bool(getattr(info, "has_audio", False))
+        #: (path, offset) -- play THIS audio file instead of the video's own
+        #: (a restored track from Restore Audio). offset = the file position
+        #: its t=0 belongs to. The video file is never touched.
+        self.audio_override = None
         self.t_base = float(getattr(info, "start_time", 0.0) or 0.0)
         self.speed = 1.0
         self.max_fps = 0.0
@@ -194,11 +198,16 @@ class PlayerEngine:
         threading.Thread(target=self._video_loop, args=(gen, self._v,
                                                         pending),
                          daemon=True, name="play-v-read").start()
-        if audio and self.has_audio and self.speed <= 2.0:
+        apath, apos = self.path, self.start_pos
+        if self.audio_override:
+            apath = str(self.audio_override[0])
+            apos = max(0.0, self.start_pos - float(self.audio_override[1]))
+        if audio and (self.has_audio or self.audio_override) and \
+                self.speed <= 2.0:
             tempo = self.speed if abs(self.speed - 1.0) > 1e-3 else 1.0
             try:
-                self._a = ffbin.Child(audio_argv(self.ffmpeg, self.path,
-                                                 self.start_pos, tempo=tempo),
+                self._a = ffbin.Child(audio_argv(self.ffmpeg, apath,
+                                                 apos, tempo=tempo),
                                       name="play-a", bufsize=1 << 16)
                 threading.Thread(target=self._audio_loop,
                                  args=(gen, self._a), daemon=True,

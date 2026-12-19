@@ -61,7 +61,11 @@ class JobQueue:
     #: time): Whisper and the vision model share the "model" lane so two
     #: models are never loaded on the card at once
     LANES = {"transcribe": "model", "vision": "model", "cleanup": "cleanup",
-             "export": "export"}
+             "export": "export", "faces": "faces",
+             # the Forensics audio tools share one lane: one case, one GPU
+             "restore": "forensics", "hark": "forensics",
+             "vprint": "forensics", "enrol": "forensics",
+             "sendcase": "handoff"}
 
     def __init__(self, data_paths, prepare, *, concurrency=2,
                  transcriber=None, on_change=None, python=None,

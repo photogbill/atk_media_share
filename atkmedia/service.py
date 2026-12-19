@@ -68,6 +68,8 @@ class Opened:
         self.activity = None
         self.sound = None
         self.suggestions = []
+        self.faces = []          # facelane.Sighting (grouping only)
+        self.audio = {}          # audiolab summary of the Forensics runs
         self._lock = threading.Lock()
 
     # caches -------------------------------------------------------------
@@ -76,6 +78,8 @@ class Opened:
         self.activity = None
         self.sound = None
         self.suggestions = []
+        self.faces = []
+        self.audio = {}
         if sc is None:
             return
         try:
@@ -83,6 +87,16 @@ class Opened:
             self.suggestions = SuggestionBook(sc).all()
         except Exception:                                # noqa: BLE001
             log.debug("suggestions unreadable", exc_info=True)
+        try:
+            from .facelane import FaceBook
+            self.faces = FaceBook(sc).all()
+        except Exception:                                # noqa: BLE001
+            log.warning("face sightings unreadable", exc_info=True)
+        try:
+            from . import audiolab
+            self.audio = audiolab.load(sc)
+        except Exception:                                # noqa: BLE001
+            log.warning("audio lab summary unreadable", exc_info=True)
         for attr, p, loader in (("activity", sc.activity, activity.load),
                                 ("sound", sc.sound, sound.load)):
             for cand in (p, Path(str(p) + ".part")):
@@ -102,7 +116,8 @@ class Opened:
         return None if self.start_epoch is None else self.start_epoch + pos
 
     def events(self, params, kinds=("motion", "light", "sound", "brief",
-                                    "person", "vehicle", "animal")):
+                                    "person", "vehicle", "animal", "face",
+                                    "voice", "faint", "vprint")):
         evs = []
         if self.activity is not None and len(self.activity.t):
             evs += events.find(self.activity, params,
@@ -116,6 +131,17 @@ class Opened:
                                     ("person", "vehicle", "animal")):
             from .vision import who_events
             evs += [e for e in who_events(self.suggestions) if e.kind in kinds]
+        if self.faces and "face" in kinds:
+            from .facelane import face_events
+            evs += face_events(self.faces)
+        if self.audio:
+            from . import audiolab
+            if "voice" in kinds:
+                evs += audiolab.voice_events(self.audio)
+            if "faint" in kinds:
+                evs += audiolab.faint_events(self.audio)
+            if "vprint" in kinds:
+                evs += audiolab.vprint_events(self.audio)
         for e in evs:
             e.source = str(self.path)
         evs.sort(key=lambda e: e.start)

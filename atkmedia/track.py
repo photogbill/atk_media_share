@@ -169,9 +169,18 @@ class Track:
         return out
 
 
-def next_event(evs, T, kinds, forward=True, eps=0.3):
-    """The next (or previous) event start from T among `kinds`."""
-    cand = [e for e in evs if e.kind in kinds]
+def _pick(e, kinds, labels):
+    if e.kind not in kinds:
+        return False
+    if labels and e.kind in labels:
+        return getattr(e, "label", "") in labels[e.kind]
+    return True
+
+
+def next_event(evs, T, kinds, forward=True, eps=0.3, labels=None):
+    """The next (or previous) event start from T among `kinds`. `labels`
+    ({kind: set of labels}) narrows a kind -- e.g. only Face group B."""
+    cand = [e for e in evs if _pick(e, kinds, labels)]
     if forward:
         nxt = [e for e in cand if e.start > T + eps]
         return min(nxt, key=lambda e: e.start) if nxt else None
@@ -179,11 +188,11 @@ def next_event(evs, T, kinds, forward=True, eps=0.3):
     return max(prv, key=lambda e: e.start) if prv else None
 
 
-def activity_plan(evs, kinds, pad=3.0):
+def activity_plan(evs, kinds, pad=3.0, labels=None):
     """Merged [start-pad, end+pad] windows of the events of `kinds` -- what
     activity-only playback plays."""
     w = sorted((max(0.0, e.start - pad), e.end + pad) for e in evs
-               if e.kind in kinds)
+               if _pick(e, kinds, labels))
     out = []
     for a, b in w:
         if out and a <= out[-1][1]:
